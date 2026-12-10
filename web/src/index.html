@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CommitRevealDark: Every swap must have been committed to in an earlier block, so nobody can react to an order they can see</title>
-<meta name="description" content="Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.">
+<title>CommitRevealDark: Uniswap v4 hook that blocks sandwich attacks with commit-reveal</title>
+<meta name="description" content="CommitRevealDark is an unaudited Uniswap v4 hook that only accepts swaps committed to, with a bond, in an earlier block, so an attacker who sees your order cannot react to it.">
 <link rel="canonical" href="https://commit-reveal-dark.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CommitRevealDark">
 <meta property="og:title" content="CommitRevealDark">
-<meta property="og:description" content="Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.">
+<meta property="og:description" content="CommitRevealDark is an unaudited Uniswap v4 hook that only accepts swaps committed to, with a bond, in an earlier block, so an attacker who sees your order cannot react to it.">
 <meta property="og:url" content="https://commit-reveal-dark.pages.dev/">
 <meta property="og:image" content="https://commit-reveal-dark.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CommitRevealDark">
-<meta name="twitter:description" content="Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.">
+<meta name="twitter:description" content="CommitRevealDark is an unaudited Uniswap v4 hook that only accepts swaps committed to, with a bond, in an earlier block, so an attacker who sees your order cannot react to it.">
 <meta name="twitter:image" content="https://commit-reveal-dark.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"CommitRevealDark","description":"Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.","url":"https://commit-reveal-dark.pages.dev","codeRepository":"https://github.com/nirholas/commit-reveal-dark","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, anti-sandwich, commit-reveal, order-flow, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"CommitRevealDark","description":"CommitRevealDark is an unaudited Uniswap v4 hook that only accepts swaps committed to, with a bond, in an earlier block, so an attacker who sees your order cannot react to it.","url":"https://commit-reveal-dark.pages.dev","codeRepository":"https://github.com/nirholas/commit-reveal-dark","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, anti-sandwich, commit-reveal, order-flow, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -84,33 +84,30 @@
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      Terms are fixed per pool before it exists. <code>delayBlocks</code> is the wait between committing and revealing,
+      <code>ttlBlocks</code> is how long a commitment lives, and <code>bond</code> is the native-currency amount each
+      commitment carries. A trade is two transactions: <code>commit</code>, then the swap itself with the salt as
+      <code>hookData</code>.
     </p>
-    <pre><code>hook.configure(
-    key,
-    CommitRevealDarkHook.Config({
-        delayBlocks: /* uint32 */ 0,
-        ttlBlocks: /* uint32 */ 0,
-        bond: /* uint128 */ 0
-    })
-);
+    <pre><code>hook.configure(key, Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether}));
+poolManager.initialize(key, startingSqrtPriceX96);
 
-poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    
+bytes32 c = hook.commitmentHash(key.toId(), zeroForOne, amountSpecified, sqrtPriceLimitX96, salt);
+hook.commit{value: 0.01 ether}(key, c);
+// at least delayBlocks later: swap with hookData = abi.encode(salt)</code></pre>
 
     <h3>Parameters</h3>
     <table>
-        <thead><tr><th>Parameter</th><th>Type</th><th>Units</th></tr></thead>
-        <tbody><tr><td><code>delayBlocks</code></td><td><code>uint32</code></td><td></td></tr>
-          <tr><td><code>ttlBlocks</code></td><td><code>uint32</code></td><td></td></tr>
-          <tr><td><code>bond</code></td><td><code>uint128</code></td><td></td></tr></tbody>
-      </table>
+      <thead><tr><th>Parameter</th><th>Type</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>delayBlocks</code></td><td>uint32</td><td>Blocks between commit and earliest reveal. At least 1.</td></tr>
+        <tr><td><code>ttlBlocks</code></td><td>uint32</td><td>Blocks until an unused commitment expires. Greater than <code>delayBlocks</code>.</td></tr>
+        <tr><td><code>bond</code></td><td>uint128</td><td>Wei each commitment must carry.</td></tr>
+      </tbody>
+    </table>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("commit-reveal-dark");
@@ -133,7 +130,8 @@ const key  = poolKeyFor({
           <tr><td><code>PoolAlreadyInitialized()</code></td><td>The pool already exists, so its configuration is final.</td></tr>
           <tr><td><code>PoolNotConfigured()</code></td><td>The pool was initialized without a configuration for this hook.</td></tr>
           <tr><td><code>TooSoon(uint256)</code></td><td>The commitment is not old enough to be revealed yet.</td></tr>
-          <tr><td><code>WrongBond(uint256)</code></td><td>The bond sent does not match what the pool requires.</td></tr></tbody>
+          <tr><td><code>WrongBond(uint256)</code></td><td>The bond sent does not match what the pool requires.</td></tr>
+          <tr><td><code>WrongPool()</code></td><td>The commitment was made for a different pool than the one named.</td></tr></tbody>
       </table>
 
     <h2>The callbacks it claims</h2>
@@ -206,7 +204,7 @@ node web/build.mjs &amp;&amp; npx serve web/dist</code></pre>
       </p>
     </details>
   </section>
-  <script type="application/json" id="deployments">{"chains":{},"errors":[{"type":"error","name":"AlreadyCommitted","inputs":[]},{"type":"error","name":"Expired","inputs":[{"name":"expiredAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"HookNotImplemented","inputs":[]},{"type":"error","name":"InvalidDelay","inputs":[]},{"type":"error","name":"InvalidPool","inputs":[]},{"type":"error","name":"InvalidTtl","inputs":[]},{"type":"error","name":"NotCommitted","inputs":[{"name":"expected","type":"bytes32","internalType":"bytes32"}]},{"type":"error","name":"NotExpiredYet","inputs":[{"name":"expiresAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"NotPoolManager","inputs":[]},{"type":"error","name":"NothingToWithdraw","inputs":[]},{"type":"error","name":"PoolAlreadyInitialized","inputs":[]},{"type":"error","name":"PoolNotConfigured","inputs":[]},{"type":"error","name":"TooSoon","inputs":[{"name":"revealableAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongBond","inputs":[{"name":"required","type":"uint256","internalType":"uint256"}]}],"demo":{"panel":"commit","title":"Commit now, trade one block later","lede":"Every swap on this pool must have been committed to in an earlier block. Seeing an order stops being useful, because reacting to it would need a commitment made before you knew it existed. Commit below, watch the blocks count down, then reveal.","defaultAmount":"0.01","zeroForOneLabel":"Sell currency0","oneForZeroLabel":"Buy currency0","localDeploy":{"flags":"Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG","config":"CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether})","dynamicFee":false}}}</script>
+  <script type="application/json" id="deployments">{"chains":{},"errors":[{"type":"error","name":"AlreadyCommitted","inputs":[]},{"type":"error","name":"Expired","inputs":[{"name":"expiredAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"HookNotImplemented","inputs":[]},{"type":"error","name":"InvalidDelay","inputs":[]},{"type":"error","name":"InvalidPool","inputs":[]},{"type":"error","name":"InvalidTtl","inputs":[]},{"type":"error","name":"NotCommitted","inputs":[{"name":"expected","type":"bytes32","internalType":"bytes32"}]},{"type":"error","name":"NotExpiredYet","inputs":[{"name":"expiresAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"NotPoolManager","inputs":[]},{"type":"error","name":"NothingToWithdraw","inputs":[]},{"type":"error","name":"PoolAlreadyInitialized","inputs":[]},{"type":"error","name":"PoolNotConfigured","inputs":[]},{"type":"error","name":"TooSoon","inputs":[{"name":"revealableAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongBond","inputs":[{"name":"required","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongPool","inputs":[]}],"demo":{"panel":"commit","title":"Commit now, trade one block later","lede":"Every swap on this pool must have been committed to in an earlier block. Seeing an order stops being useful, because reacting to it would need a commitment made before you knew it existed. Commit below, watch the blocks count down, then reveal.","defaultAmount":"0.01","zeroForOneLabel":"Sell currency0","oneForZeroLabel":"Buy currency0","localDeploy":{"flags":"Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG","config":"CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether})","dynamicFee":false}}}</script>
   <script type="module" src="/assets/demo.js"></script>
 </main>
 
