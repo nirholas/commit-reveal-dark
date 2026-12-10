@@ -2,7 +2,7 @@
   "name": "commit-reveal-dark",
   "version": "1.0.0",
   "private": true,
-  "description": "Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.",
+  "description": "A Uniswap v4 hook (Solidity, Foundry) that only accepts swaps committed to in an earlier block, so an attacker who sees your order cannot sandwich it. Bonded commit-reveal. Unaudited.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -16,11 +16,11 @@
     "defi",
     "amm",
     "solidity",
+    "foundry",
     "mev",
     "anti-sandwich",
     "commit-reveal",
-    "order-flow",
-    "no-admin"
+    "order-flow"
   ],
   "scripts": {
     "build": "node web/build.mjs",

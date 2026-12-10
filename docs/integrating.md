@@ -20,6 +20,8 @@ poolManager.initialize(key, startingSqrtPriceX96);
 
 ## From TypeScript
 
+`@hookforge/sdk` is not published to npm. Build it from a clone of [HookForge](https://github.com/nirholas/hookforge) (`npm run build -w @hookforge/registry -w @hookforge/sdk`).
+
 ```ts
 import {getHook, hookAddress, poolKeyFor, poolId} from "@hookforge/sdk";
 

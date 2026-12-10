@@ -1,18 +1,24 @@
 # CommitRevealDark
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/commit-reveal-dark?style=flat&logo=github)](https://github.com/nirholas/commit-reveal-dark/stargazers) [![License](https://img.shields.io/github/license/nirholas/commit-reveal-dark?style=flat)](https://github.com/nirholas/commit-reveal-dark/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/commit-reveal-dark?style=flat)](https://github.com/nirholas/commit-reveal-dark/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/commit-reveal-dark/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/commit-reveal-dark/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
-
-
-**Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+CommitRevealDark is a Uniswap v4 hook (Solidity, Foundry) that refuses any swap that was not committed to, with a bond, at least one block earlier, so a sandwich attacker who sees your order cannot react to it inside the pool. It is a commit-reveal scheme: nothing is hidden, seeing the order just stops being useful. **Unaudited.**
 
 - **Site:** https://commit-reveal-dark.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/CommitRevealDarkHook.sol`](src/hooks/CommitRevealDarkHook.sol)
 - **Licence:** Apache-2.0
+
+## What it does
+
+| | |
+|---|---|
+| Callbacks | `afterInitialize`, `beforeSwap` (address mask `0x1080`) |
+| Swaps | Every swap must match a standing commitment: the hook recomputes `keccak256(poolId, zeroForOne, amountSpecified, sqrtPriceLimitX96, salt)` from the swap that arrived, reading the salt from `hookData` (exactly 32 bytes). No match, `NotCommitted`. |
+| Liquidity | Unchanged. Adding and removing liquidity is not hooked. |
+| Pool fee and price | Unchanged. The hook returns a zero delta and no fee override. |
+| Commitments | `commit(key, hash)` with `msg.value` equal to the pool's bond (native currency). Revealable from `delayBlocks` blocks later until `ttlBlocks` blocks after the commitment. |
+| Bond | Returned to the committer when the commitment is used. If it expires unused, anyone can `sweepExpired` it into the pool's `forfeited` balance. |
+| Where funds sit | In the hook: the bonds of standing commitments, then forfeited bonds until `distributeForfeited` is called. |
+| Admin | No owner, no pause switch, no upgrade path. Pool parameters are fixed at initialization. |
 
 ## How it works
 
@@ -36,29 +42,37 @@ Two transactions and a block of delay on every trade, which rules the pool out f
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+Terms are set per pool, before the pool exists. `delayBlocks` is the number of blocks that must pass between committing and revealing (at least 1, else `InvalidDelay`). `ttlBlocks` is how long a commitment lives, counted from the block it was made in, and must exceed `delayBlocks` (else `InvalidTtl`). `bond` is the native-currency amount every commitment must carry, in wei.
 
 ```solidity
 hook.configure(
     key,
-    CommitRevealDarkHook.Config({
-        delayBlocks: /* uint32 */ 0,
-        ttlBlocks: /* uint32 */ 0,
-        bond: /* uint128 */ 0
-    })
+    CommitRevealDarkHook.Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether})
 );
-
-poolManager.initialize(key, startingSqrtPriceX96);
+poolManager.initialize(key, startingSqrtPriceX96);   // reverts PoolNotConfigured if you skipped configure
 ```
 
+A trade is then two transactions, at least `delayBlocks` blocks apart:
+
+```solidity
+// 1. Commit. The hash covers the pool, direction, size, price limit and a secret salt.
+bytes32 salt = keccak256("pick a random 32-byte secret");
+bytes32 c = hook.commitmentHash(key.toId(), zeroForOne, amountSpecified, sqrtPriceLimitX96, salt);
+hook.commit{value: 0.01 ether}(key, c);
+
+// 2. Reveal by swapping, passing the salt as hookData. The bond is refunded to the committer.
+poolManager.swap(key, SwapParams(zeroForOne, amountSpecified, sqrtPriceLimitX96), abi.encode(salt));
+```
+
+The router that carries the swap must forward `hookData` unchanged. The commitment does not include the trader's address, because the hook only sees the router as the caller; the salt is what ties a commitment to its author.
 
 ### Parameters
 
-| Parameter | Type | Units |
+| Parameter | Type | Meaning |
 | --- | --- | --- |
-| `delayBlocks` | `uint32` |  |
-| `ttlBlocks` | `uint32` |  |
-| `bond` | `uint128` |  |
+| `delayBlocks` | `uint32` | Blocks between commit and earliest reveal. At least 1. |
+| `ttlBlocks` | `uint32` | Blocks after which an unused commitment expires. Greater than `delayBlocks`. |
+| `bond` | `uint128` | Wei each commitment must carry. Zero is accepted, which removes the cost of abuse. |
 
 ## What it reverts with
 
@@ -75,6 +89,7 @@ poolManager.initialize(key, startingSqrtPriceX96);
 | `PoolNotConfigured()` | The pool was initialized without a configuration for this hook. |
 | `TooSoon(uint256)` | The commitment is not old enough to be revealed yet. |
 | `WrongBond(uint256)` | The bond sent does not match what the pool requires. |
+| `WrongPool()` | The commitment was made for a different pool than the one named. |
 
 ## The callbacks it claims
 
@@ -107,7 +122,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage). Tested with Foundry 1.10.1.
 
 ## Deploy
 
@@ -123,34 +138,54 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Tested against a real `PoolManager` with 22 tests (Foundry 1.10.1, 2026-12-10). No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
-## Star History
+## FAQ
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/commit-reveal-dark&type=Date)](https://www.star-history.com/#nirholas/commit-reveal-dark&Date)
+### How does CommitRevealDark stop sandwich attacks?
+
+It attacks the timing, not the visibility. A swap is only accepted if a matching commitment was made at least `delayBlocks` blocks earlier. An attacker who sees your reveal in the mempool would need a commitment made before they knew about your order, so reacting to it inside this pool is not possible.
+
+### What does a commitment contain?
+
+A hash of the pool id, swap direction, `amountSpecified`, price limit and a salt, plus a bond sent with the transaction. The hash reveals nothing without the salt. The hook recomputes the hash from the swap that actually arrives, so a swap that differs in any parameter does not match.
+
+### What is the bond for?
+
+Without a cost, a trader could commit to many sizes and reveal only the one they like. The bond is refunded in full when a commitment is used and forfeited to the pool when it expires unused. The README states that a bond set too low does not protect the pool.
+
+### How do I reveal a commitment?
+
+Make the swap itself, with the 32-byte salt as `hookData`. The router must forward `hookData` unchanged, otherwise the swap will not match and reverts `NotCommitted`.
+
+### What does it cost the trader?
+
+Two transactions and a delay of at least `delayBlocks` blocks on every trade. It is not suited to latency-sensitive flow.
+
+### Can someone copy my reveal?
+
+Yes. A reveal carries its salt in the clear, so an observer can copy it and execute your swap first. The contract notes that this is a denial and not a theft: the copier pays for the swap and the bond still returns to whoever committed.
+
+### Who can take the forfeited bonds?
+
+`distributeForfeited(key, to)` has no access control: anyone can send a pool's forfeited bonds to any address, so in practice whoever calls first takes them. There is no mechanism that identifies the pool's liquidity providers. Treat forfeited bonds as unprotected.
+
+### Is it audited?
+
+No. Nobody outside this repository has reviewed it. Read the contract and `test/CommitRevealDarkHook.t.sol` first.
+
+### How do I run the tests and deploy it?
+
+`forge test` runs the suite (22 tests passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script looks up the chain's `PoolManager`, mines the CREATE2 salt for the `0x1080` address bits and deploys.
 
 <!-- three.ws:growth -->
-## Support the project
-
-If commit-reveal-dark saves you time, **[star it on GitHub](https://github.com/nirholas/commit-reveal-dark)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=commit-reveal-dark%3A%20Every%20swap%20must%20have%20been%20committed%20to%20in%20an%20earlier%20block%2C%20so%20nobody%20can%20react%20to%20an%20order%20they&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fcommit-reveal-dark) · [Share on Bluesky](https://bsky.app/intent/compose?text=commit-reveal-dark%3A%20Every%20swap%20must%20have%20been%20committed%20to%20in%20an%20earlier%20block%2C%20so%20nobody%20can%20react%20to%20an%20order%20they%20https%3A%2F%2Fgithub.com%2Fnirholas%2Fcommit-reveal-dark) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fcommit-reveal-dark) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Fcommit-reveal-dark&t=commit-reveal-dark%3A%20Every%20swap%20must%20have%20been%20committed%20to%20in%20an%20earlier%20block%2C%20so%20nobody%20can%20react%20to%20an%20order%20they) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fcommit-reveal-dark&title=commit-reveal-dark%3A%20Every%20swap%20must%20have%20been%20committed%20to%20in%20an%20earlier%20block%2C%20so%20nobody%20can%20react%20to%20an%20order%20they)
-
-## Built for AI agents too
-
-Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/commit-reveal-dark` and it has the context it needs.
-
 ## More from the same author
 
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/commit-reveal-dark/issues) or [start a discussion](https://github.com/nirholas/commit-reveal-dark/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/commit-reveal-dark)](https://github.com/nirholas/commit-reveal-dark/graphs/contributors)
 
 <!-- /three.ws:growth -->
 
