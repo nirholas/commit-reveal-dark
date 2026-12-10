@@ -21,8 +21,9 @@ CommitRevealDark is a Uniswap v4 hook (Solidity, Foundry) that refuses any swap 
 | Pool fee and price | Unchanged. The hook returns a zero delta and no fee override. |
 | Commitments | `commit(key, hash)` with `msg.value` equal to the pool's bond (native currency). Revealable from `delayBlocks` blocks later until `ttlBlocks` blocks after the commitment. |
 | Bond | Returned to the committer when the commitment is used. If it expires unused, anyone can `sweepExpired` it into the pool's `forfeited` balance. |
-| Where funds sit | In the hook: the bonds of standing commitments, then forfeited bonds until `distributeForfeited` is called. |
-| Admin | No owner, no pause switch, no upgrade path. Pool parameters are fixed at initialization. |
+| Forfeited bonds | Paid to the pool's `beneficiary`, fixed in its configuration before the pool exists. Anyone can trigger the payout with `distributeForfeited(key)`; nobody can choose where it goes. |
+| Where funds sit | In the hook: the bonds of standing commitments, then forfeited bonds until `distributeForfeited` pays them to the beneficiary. |
+| Admin | No owner, no pause switch, no upgrade path. Pool parameters, including the beneficiary, are fixed at initialization. |
 
 ## How it works
 
@@ -36,6 +37,8 @@ A commitment that does not match is not a swap this pool will accept. Commitment
 
 The bond is returned in full when the commitment is used and forfeited to the pool when it expires unused, so keeping options open is exactly as expensive as the options are worth to you. The cost of all this is two transactions and a delay of at least one block, and that is the honest trade. A pool wearing this hook is not for the impatient; it is for flow large enough that being sandwiched costs more than waiting a block.
 
+Forfeited bonds go to a beneficiary fixed in the pool's configuration, before the pool exists, alongside the bond and the delay. Anyone may trigger the payout, but nobody can choose where it goes: the destination is part of the pool's terms, so the liquidity providers who join it know in advance who the abandoned options are paid to.
+
 ## Prior art
 
 Commit-reveal is old, and appears on-chain in ENS registration, in sealed-bid auctions and in the sandwich-resistant AMM designs that reorder within a block. Encrypted mempools (Shutter, SUAVE, threshold schemes) attack the same problem by hiding the order. Requiring every swap in a pool to have been committed in an earlier block, so that seeing an order is useless rather than impossible, is the contribution here.
@@ -46,12 +49,12 @@ Two transactions and a block of delay on every trade, which rules the pool out f
 
 ## Using it
 
-Terms are set per pool, before the pool exists. `delayBlocks` is the number of blocks that must pass between committing and revealing (at least 1, else `InvalidDelay`). `ttlBlocks` is how long a commitment lives, counted from the block it was made in, and must exceed `delayBlocks` (else `InvalidTtl`). `bond` is the native-currency amount every commitment must carry, in wei.
+Terms are set per pool, before the pool exists. `delayBlocks` is the number of blocks that must pass between committing and revealing (at least 1, else `InvalidDelay`). `ttlBlocks` is how long a commitment lives, counted from the block it was made in, and must exceed `delayBlocks` (else `InvalidTtl`). `bond` is the native-currency amount every commitment must carry, in wei. `beneficiary` is where forfeited bonds are paid: it cannot be the zero address (else `InvalidBeneficiary`), it must be able to receive native currency, and it can never be changed, so pick an address that will pass the bonds on to the pool's liquidity providers, such as a fee distributor or the pool creator's multisig.
 
 ```solidity
 hook.configure(
     key,
-    CommitRevealDarkHook.Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether})
+    CommitRevealDarkHook.Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether, beneficiary: lpDistributor})
 );
 poolManager.initialize(key, startingSqrtPriceX96);   // reverts PoolNotConfigured if you skipped configure
 ```
@@ -77,6 +80,7 @@ The router that carries the swap must forward `hookData` unchanged. The commitme
 | `delayBlocks` | `uint32` | Blocks between commit and earliest reveal. At least 1. |
 | `ttlBlocks` | `uint32` | Blocks after which an unused commitment expires. Greater than `delayBlocks`. |
 | `bond` | `uint128` | Wei each commitment must carry. Zero is accepted, which removes the cost of abuse. |
+| `beneficiary` | `address` | Where forfeited bonds are paid. Not the zero address. Fixed for the life of the pool. |
 
 ## What it reverts with
 
@@ -84,6 +88,7 @@ The router that carries the swap must forward `hookData` unchanged. The commitme
 | --- | --- |
 | `AlreadyCommitted()` | This commitment already exists. Vary the salt. |
 | `Expired(uint256)` | The commitment has expired and its bond is forfeited. |
+| `InvalidBeneficiary()` | Forfeited bonds need somewhere to go. The zero address would burn them. |
 | `InvalidDelay()` | A delay of zero would let somebody commit and reveal in the same block, which is no protection at all. |
 | `InvalidTtl()` | The time to live must exceed the delay, or a commitment expires before it may be used. |
 | `NotCommitted(bytes32)` | The swap does not match any standing commitment. |
@@ -142,7 +147,7 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Tested against a real `PoolManager` with 22 tests (Foundry 1.10.1, 2026-12-10). No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Tested against a real `PoolManager` with 25 unit tests and a stateful invariant suite (Foundry 1.10.1, 2026-12-10). No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
@@ -174,7 +179,7 @@ Yes. A reveal carries its salt in the clear, so an observer can copy it and exec
 
 ### Who can take the forfeited bonds?
 
-`distributeForfeited(key, to)` has no access control: anyone can send a pool's forfeited bonds to any address, so in practice whoever calls first takes them. There is no mechanism that identifies the pool's liquidity providers. Treat forfeited bonds as unprotected.
+Nobody who calls for them. Forfeited bonds go to the `beneficiary` fixed in the pool's configuration before the pool existed, alongside the bond and the delay. `distributeForfeited(key)` is callable by anyone, but the caller only names the pool: the payout always goes to that pool's beneficiary, and the caller receives nothing. If the beneficiary refuses the transfer the call reverts and the pot stays in the hook. The hook does not track individual liquidity providers itself, so the beneficiary is the address the pool creator chose to pass the bonds on to them.
 
 ### Is it audited?
 
@@ -182,4 +187,4 @@ No. Nobody outside this repository has reviewed it. Read the contract and `test/
 
 ### How do I run the tests and deploy it?
 
-`forge test` runs the suite (22 tests passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script looks up the chain's `PoolManager`, mines the CREATE2 salt for the `0x1080` address bits and deploys.
+`forge test` runs the suite (26 tests, 25 unit tests and one stateful invariant suite, passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script looks up the chain's `PoolManager`, mines the CREATE2 salt for the `0x1080` address bits and deploys.

@@ -97,7 +97,7 @@ contract DeployLocal is Script {
             hooks: IHooks(address(hook))
         });
 
-        hook.configure(key, CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether}));
+        hook.configure(key, CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether, beneficiary: msg.sender}));
         router.initialize(key, SQRT_PRICE_1_1);
 
         weth.claim();

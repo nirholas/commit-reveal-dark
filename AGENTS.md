@@ -14,7 +14,7 @@ A Uniswap v4 hook (Solidity, Foundry) that only accepts swaps committed to in an
 ## Repository layout
 
 - `src/hooks/CommitRevealDarkHook.sol`: the hook. `src/base/`: `ForgeHook`, `PoolConfigurable` (per-pool terms fixed before initialization). `src/libraries/Chains.sol`: known `PoolManager` addresses.
-- `test/CommitRevealDarkHook.t.sol`: 22 tests against a real `PoolManager`. `test/utils/ForgeTest.sol`: the harness.
+- `test/CommitRevealDarkHook.t.sol`: 25 tests against a real `PoolManager`. `test/invariant/CommitRevealDarkInvariant.t.sol`: stateful invariants for order flow and bond accounting. `test/utils/ForgeTest.sol`: the harness.
 - `script/Deploy.s.sol`: mines the CREATE2 salt and deploys. `script/DeployLocal.s.sol`: local deployment.
 - `web/`: the site source. `node web/build.mjs` writes `web/dist`.
 - `docs/`: deploying and integrating notes. `hook.json`: the manifest `specURI()` points at, including the ABI. Update it when the contract's public surface changes.
@@ -34,7 +34,7 @@ No npm install is needed. Foundry is required for the contracts; Node is only us
 | Task | Command |
 |---|---|
 | build contracts | `forge build` |
-| test (22 tests) | `forge test` |
+| test (26 tests) | `forge test` |
 | build the site | `node web/build.mjs` |
 
 Run `forge test` before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of skipping it.
@@ -43,7 +43,7 @@ Run `forge test` before you consider a change finished. If a command fails on co
 
 - The hook's callbacks are fixed by the low 14 bits of its address (mask `0x1080`). Changing `getHookPermissions()` changes the salt that must be mined.
 - Bonds are native currency held by the hook. Do not describe the hook as holding no funds.
-- `distributeForfeited` has no access control. Do not claim forfeited bonds go to liquidity providers.
+- Forfeited bonds are paid only to the pool's `beneficiary`, fixed in `Config` before the pool exists and never changeable. `distributeForfeited(key)` is permissionless to trigger but takes no recipient: never add a caller-chosen destination, and keep `test_aStrangerCannotRedirectTheForfeitedPot` and `invariant_forfeitedBondsOnlyReachTheBeneficiary` passing. The hook does not identify liquidity providers itself; do not claim it pays them directly.
 - It is unaudited.
 
 ## Conventions

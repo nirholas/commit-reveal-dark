@@ -77,6 +77,7 @@
       <p>Nothing has to be hidden, and nothing has to be trusted. A commitment is a hash of the swap's parameters and a salt, so it reveals nothing until it is used. Revealing means simply making the swap: the hook recomputes the hash from what actually arrived and requires it to match a commitment that is old enough, unused and unexpired.</p>
       <p>A commitment that does not match is not a swap this pool will accept. Commitments carry a bond, and this is the part that makes the scheme cost something to abuse. Without it, a trader would commit to every order they might want at every size, then reveal the one they liked, which is a free option on the pool paid for by nobody.</p>
       <p>The bond is returned in full when the commitment is used and forfeited to the pool when it expires unused, so keeping options open is exactly as expensive as the options are worth to you. The cost of all this is two transactions and a delay of at least one block, and that is the honest trade. A pool wearing this hook is not for the impatient; it is for flow large enough that being sandwiched costs more than waiting a block.</p>
+      <p>Forfeited bonds go to a beneficiary fixed in the pool's configuration, before the pool exists, alongside the bond and the delay. Anyone may trigger the payout, but nobody can choose where it goes: the destination is part of the pool's terms, so the liquidity providers who join it know in advance who the abandoned options are paid to.</p>
 
     <div class="callout callout--prior"><h3>Prior art</h3><p>Commit-reveal is old, and appears on-chain in ENS registration, in sealed-bid auctions and in the sandwich-resistant AMM designs that reorder within a block. Encrypted mempools (Shutter, SUAVE, threshold schemes) attack the same problem by hiding the order. Requiring every swap in a pool to have been committed in an earlier block, so that seeing an order is useless rather than impossible, is the contribution here.</p></div>
     <div class="callout callout--warn"><h3>Where it does not help</h3><p>Two transactions and a block of delay on every trade, which rules the pool out for anything latency-sensitive and makes it unusable through routers that will not forward the salt. It does not stop an attacker who commits speculatively every block and reveals when they see something worth reacting to: the bond makes that expensive rather than impossible, and a pool that sets the bond too low is not protected, it is inconvenient. Finally, a reveal carries its salt in the clear, so an observer can copy it and execute your trade ahead of you.</p>
@@ -86,10 +87,11 @@
     <p>
       Terms are fixed per pool before it exists. <code>delayBlocks</code> is the wait between committing and revealing,
       <code>ttlBlocks</code> is how long a commitment lives, and <code>bond</code> is the native-currency amount each
-      commitment carries. A trade is two transactions: <code>commit</code>, then the swap itself with the salt as
+      commitment carries. <code>beneficiary</code> is where forfeited bonds are paid, fixed for the life of the pool:
+      anyone can trigger the payout with <code>distributeForfeited(key)</code>, nobody can redirect it. A trade is two transactions: <code>commit</code>, then the swap itself with the salt as
       <code>hookData</code>.
     </p>
-    <pre><code>hook.configure(key, Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether}));
+    <pre><code>hook.configure(key, Config({delayBlocks: 2, ttlBlocks: 50, bond: 0.01 ether, beneficiary: lpDistributor}));
 poolManager.initialize(key, startingSqrtPriceX96);
 
 bytes32 c = hook.commitmentHash(key.toId(), zeroForOne, amountSpecified, sqrtPriceLimitX96, salt);
@@ -103,6 +105,7 @@ hook.commit{value: 0.01 ether}(key, c);
         <tr><td><code>delayBlocks</code></td><td>uint32</td><td>Blocks between commit and earliest reveal. At least 1.</td></tr>
         <tr><td><code>ttlBlocks</code></td><td>uint32</td><td>Blocks until an unused commitment expires. Greater than <code>delayBlocks</code>.</td></tr>
         <tr><td><code>bond</code></td><td>uint128</td><td>Wei each commitment must carry.</td></tr>
+        <tr><td><code>beneficiary</code></td><td>address</td><td>Where forfeited bonds are paid. Not the zero address. Fixed for the life of the pool.</td></tr>
       </tbody>
     </table>
 
@@ -122,6 +125,7 @@ const key  = poolKeyFor({
         <thead><tr><th>Error</th><th>Meaning</th></tr></thead>
         <tbody><tr><td><code>AlreadyCommitted()</code></td><td>This commitment already exists. Vary the salt.</td></tr>
           <tr><td><code>Expired(uint256)</code></td><td>The commitment has expired and its bond is forfeited.</td></tr>
+          <tr><td><code>InvalidBeneficiary()</code></td><td>Forfeited bonds need somewhere to go. The zero address would burn them.</td></tr>
           <tr><td><code>InvalidDelay()</code></td><td>A delay of zero would let somebody commit and reveal in the same block, which is no protection at all.</td></tr>
           <tr><td><code>InvalidTtl()</code></td><td>The time to live must exceed the delay, or a commitment expires before it may be used.</td></tr>
           <tr><td><code>NotCommitted(bytes32)</code></td><td>The swap does not match any standing commitment.</td></tr>
@@ -204,7 +208,7 @@ node web/build.mjs &amp;&amp; npx serve web/dist</code></pre>
       </p>
     </details>
   </section>
-  <script type="application/json" id="deployments">{"chains":{},"errors":[{"type":"error","name":"AlreadyCommitted","inputs":[]},{"type":"error","name":"Expired","inputs":[{"name":"expiredAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"HookNotImplemented","inputs":[]},{"type":"error","name":"InvalidDelay","inputs":[]},{"type":"error","name":"InvalidPool","inputs":[]},{"type":"error","name":"InvalidTtl","inputs":[]},{"type":"error","name":"NotCommitted","inputs":[{"name":"expected","type":"bytes32","internalType":"bytes32"}]},{"type":"error","name":"NotExpiredYet","inputs":[{"name":"expiresAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"NotPoolManager","inputs":[]},{"type":"error","name":"NothingToWithdraw","inputs":[]},{"type":"error","name":"PoolAlreadyInitialized","inputs":[]},{"type":"error","name":"PoolNotConfigured","inputs":[]},{"type":"error","name":"TooSoon","inputs":[{"name":"revealableAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongBond","inputs":[{"name":"required","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongPool","inputs":[]}],"demo":{"panel":"commit","title":"Commit now, trade one block later","lede":"Every swap on this pool must have been committed to in an earlier block. Seeing an order stops being useful, because reacting to it would need a commitment made before you knew it existed. Commit below, watch the blocks count down, then reveal.","defaultAmount":"0.01","zeroForOneLabel":"Sell currency0","oneForZeroLabel":"Buy currency0","localDeploy":{"flags":"Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG","config":"CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether})","dynamicFee":false}}}</script>
+  <script type="application/json" id="deployments">{"chains":{},"errors":[{"type":"error","name":"AlreadyCommitted","inputs":[]},{"type":"error","name":"Expired","inputs":[{"name":"expiredAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"HookNotImplemented","inputs":[]},{"type":"error","name":"InvalidBeneficiary","inputs":[]},{"type":"error","name":"InvalidDelay","inputs":[]},{"type":"error","name":"InvalidPool","inputs":[]},{"type":"error","name":"InvalidTtl","inputs":[]},{"type":"error","name":"NotCommitted","inputs":[{"name":"expected","type":"bytes32","internalType":"bytes32"}]},{"type":"error","name":"NotExpiredYet","inputs":[{"name":"expiresAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"NotPoolManager","inputs":[]},{"type":"error","name":"NothingToWithdraw","inputs":[]},{"type":"error","name":"PoolAlreadyInitialized","inputs":[]},{"type":"error","name":"PoolNotConfigured","inputs":[]},{"type":"error","name":"TooSoon","inputs":[{"name":"revealableAt","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongBond","inputs":[{"name":"required","type":"uint256","internalType":"uint256"}]},{"type":"error","name":"WrongPool","inputs":[]}],"demo":{"panel":"commit","title":"Commit now, trade one block later","lede":"Every swap on this pool must have been committed to in an earlier block. Seeing an order stops being useful, because reacting to it would need a commitment made before you knew it existed. Commit below, watch the blocks count down, then reveal.","defaultAmount":"0.01","zeroForOneLabel":"Sell currency0","oneForZeroLabel":"Buy currency0","localDeploy":{"flags":"Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG","config":"CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether})","dynamicFee":false}}}</script>
   <script type="module" src="/assets/demo.js"></script>
 </main>
 
